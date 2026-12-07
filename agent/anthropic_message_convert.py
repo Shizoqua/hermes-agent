@@ -569,7 +569,8 @@ def _keep_valid_thinking(content: list[Any], signature_dead: bool) -> list[Any]:
             continue
         is_redacted = b.get("type") == "redacted_thinking"
         signed = b.get("data") if is_redacted else b.get("signature")  # redacted 'data' IS the signature
-        if signed and not signature_dead:
+        # A blank string is no signature: Anthropic 400s it ("Invalid signature in thinking block", #163719).
+        if signed and not (isinstance(signed, str) and signed.isspace()) and not signature_dead:
             new_content.append(b)
         elif (signature_dead or not is_redacted) and b.get("thinking"):
             new_content.append(_text_block(b["thinking"]))  # demote to plain text; dataless redacted dropped
