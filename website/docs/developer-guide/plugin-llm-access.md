@@ -220,6 +220,7 @@ result = ctx.llm.complete(
     temperature=None,
     max_tokens=None,
     timeout=None,          # seconds
+    reasoning_effort=None, # optional: "none", "minimal", "low", "medium", "high", ...
     agent_id=None,         # optional, gated
     profile=None,          # optional, gated — explicit auth-profile name
     purpose="optional-audit-string",
@@ -238,6 +239,18 @@ as the host's main config (`model.provider` + `model.model`). Set
 just `model=` to use the user's active provider with a different
 model on it. Set both to switch providers entirely. Either argument
 without operator opt-in raises `PluginLlmTrustError`.
+
+`reasoning_effort=` sets how hard a reasoning model thinks for this call
+only, without touching the profile's settings: useful when a background
+task needs less (or more) reasoning than the user's chat. It takes the
+same values as the `reasoning_effort` config key: `"none"` turns
+reasoning off, and `"minimal"`, `"low"`, `"medium"`, `"high"`,
+`"xhigh"`, `"max"` and `"ultra"` ask for a level. Any other value
+raises `ValueError` before a request is made. Leave it out to keep the
+route's default. Hermes fits the level to the model the same way it does
+for the config key: a level the model does not list is clamped to the
+nearest one it does, and a provider that rejects reasoning controls gets
+one retry without them. All four methods accept it.
 
 ### `complete_structured()`
 
@@ -258,6 +271,7 @@ result = ctx.llm.complete_structured(
     temperature=None,
     max_tokens=None,
     timeout=None,
+    reasoning_effort=None,
     agent_id=None,
     profile=None,
     purpose=None,
@@ -503,7 +517,7 @@ config block, a plugin can:
 * run any of the four methods against the user's active provider
   and model,
 * set request-shaping arguments (`temperature`, `max_tokens`,
-  `timeout`, `system_prompt`, `purpose`, `messages`, `instructions`,
+  `timeout`, `reasoning_effort`, `system_prompt`, `purpose`, `messages`, `instructions`,
   `input`, `json_schema`),
 
 …and that's it. `provider=`, `model=`, `agent_id=`, and `profile=`
@@ -575,7 +589,7 @@ it gets the provider gate as well.
 ### What the gate does NOT need to enforce
 
 * Request-shaping arguments — `temperature`, `max_tokens`,
-  `timeout`, `system_prompt`, `purpose`, `messages`, `instructions`,
+  `timeout`, `reasoning_effort`, `system_prompt`, `purpose`, `messages`, `instructions`,
   `input`, `json_schema`, `schema_name`, `json_mode` — are always
   allowed; they don't pick credentials or routes.
 * The default deny posture means an unconfigured plugin can still do

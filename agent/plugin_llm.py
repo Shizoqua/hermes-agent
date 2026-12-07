@@ -464,6 +464,23 @@ def _structured_spec(
                 json_mode=json_mode, json_schema=json_schema, schema_name=schema_name)
 
 
+
+def _check_reasoning_effort(effort: Any) -> Optional[dict[str, Any]]:
+    """``reasoning_effort=`` → the ``reasoning_config`` sent to ``call_llm``; ``None``
+    (omitted) keeps the route's own default. Accepts the same levels as the
+    ``reasoning_effort`` config key (``"none"`` turns reasoning off) and rejects
+    anything else before a request is made, so a typo never silently falls back."""
+    if effort is None:
+        return None
+    from hermes_constants import VALID_REASONING_EFFORTS, parse_reasoning_effort
+
+    parsed = parse_reasoning_effort(effort) if isinstance(effort, str) else None
+    if parsed is None:
+        allowed = ", ".join(("none", *VALID_REASONING_EFFORTS))
+        raise ValueError(f"reasoning_effort must be one of {allowed}; got {effort!r}")
+    return parsed
+
+
 class PluginLlm:
     """Host-owned LLM access for one trusted plugin.
 
@@ -486,7 +503,8 @@ class PluginLlm:
     def complete(
         self, messages: list[dict[str, Any]], *, provider: Optional[str] = None, model: Optional[str] = None,
         temperature: Optional[float] = None, max_tokens: Optional[int] = None,
-        timeout: Optional[float] = None, agent_id: Optional[str] = None, profile: Optional[str] = None,
+        timeout: Optional[float] = None, reasoning_effort: Optional[str] = None,
+        agent_id: Optional[str] = None, profile: Optional[str] = None,
         purpose: Optional[str] = None, task: Optional[str] = None,
     ) -> PluginLlmCompleteResult:
         """Run a host-owned chat completion against the user's active model.
@@ -494,14 +512,16 @@ class PluginLlm:
         ``provider``/``model``/``agent_id``/``profile`` are each gated by
         ``plugins.entries.<id>.llm.allow_*_override``. ``task`` routes through a
         plugin-registered auxiliary slot (see :func:`_check_task`)."""
-        agent, kw = self._gate(provider, model, agent_id, profile, task, messages, temperature, max_tokens, timeout)
+        agent, kw = self._gate(provider, model, agent_id, profile, task, messages, temperature, max_tokens, timeout,
+                                reasoning_effort)
         return self._finish("complete", agent, kw, self._invoke_sync(kw), purpose)
 
     def complete_structured(
         self, *, instructions: str, input: Sequence[PluginLlmInput], json_schema: Optional[Any] = None,
         json_mode: bool = False, schema_name: Optional[str] = None, system_prompt: Optional[str] = None,
         provider: Optional[str] = None, model: Optional[str] = None, temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None, timeout: Optional[float] = None, agent_id: Optional[str] = None,
+        max_tokens: Optional[int] = None, timeout: Optional[float] = None, reasoning_effort: Optional[str] = None,
+        agent_id: Optional[str] = None,
         profile: Optional[str] = None, purpose: Optional[str] = None, task: Optional[str] = None,
     ) -> PluginLlmStructuredResult:
         """Run a bounded host-owned structured completion.
@@ -510,41 +530,48 @@ class PluginLlm:
         ``json_schema`` the response is parsed (and validated when the optional
         ``jsonschema`` package is installed) into ``result.parsed``."""
         spec = _structured_spec("complete_structured", instructions, input, system_prompt, json_mode, json_schema, schema_name)
-        agent, kw = self._gate(provider, model, agent_id, profile, task, None, temperature, max_tokens, timeout, spec)
+        agent, kw = self._gate(provider, model, agent_id, profile, task, None, temperature, max_tokens, timeout,
+                                reasoning_effort, spec)
         return self._finish("complete_structured", agent, kw, self._invoke_sync(kw), purpose, spec)
 
     async def acomplete(
         self, messages: list[dict[str, Any]], *, provider: Optional[str] = None, model: Optional[str] = None,
         temperature: Optional[float] = None, max_tokens: Optional[int] = None,
-        timeout: Optional[float] = None, agent_id: Optional[str] = None, profile: Optional[str] = None,
+        timeout: Optional[float] = None, reasoning_effort: Optional[str] = None,
+        agent_id: Optional[str] = None, profile: Optional[str] = None,
         purpose: Optional[str] = None, task: Optional[str] = None,
     ) -> PluginLlmCompleteResult:
         """Async sibling of :meth:`complete`."""
-        agent, kw = self._gate(provider, model, agent_id, profile, task, messages, temperature, max_tokens, timeout)
+        agent, kw = self._gate(provider, model, agent_id, profile, task, messages, temperature, max_tokens, timeout,
+                                reasoning_effort)
         return self._finish("acomplete", agent, kw, await self._invoke_async(kw), purpose)
 
     async def acomplete_structured(
         self, *, instructions: str, input: Sequence[PluginLlmInput], json_schema: Optional[Any] = None,
         json_mode: bool = False, schema_name: Optional[str] = None, system_prompt: Optional[str] = None,
         provider: Optional[str] = None, model: Optional[str] = None, temperature: Optional[float] = None,
-        max_tokens: Optional[int] = None, timeout: Optional[float] = None, agent_id: Optional[str] = None,
+        max_tokens: Optional[int] = None, timeout: Optional[float] = None, reasoning_effort: Optional[str] = None,
+        agent_id: Optional[str] = None,
         profile: Optional[str] = None, purpose: Optional[str] = None, task: Optional[str] = None,
     ) -> PluginLlmStructuredResult:
         """Async sibling of :meth:`complete_structured`."""
         spec = _structured_spec("acomplete_structured", instructions, input, system_prompt, json_mode, json_schema, schema_name)
-        agent, kw = self._gate(provider, model, agent_id, profile, task, None, temperature, max_tokens, timeout, spec)
+        agent, kw = self._gate(provider, model, agent_id, profile, task, None, temperature, max_tokens, timeout,
+                                reasoning_effort, spec)
         return self._finish("acomplete_structured", agent, kw, await self._invoke_async(kw), purpose, spec)
 
     def _gate(
         self, provider: Optional[str], model: Optional[str], agent_id: Optional[str], profile: Optional[str],
         task: Optional[str], messages: Optional[list[dict[str, Any]]], temperature: Optional[float],
-        max_tokens: Optional[int], timeout: Optional[float], spec: Optional[dict[str, Any]] = None,
+        max_tokens: Optional[int], timeout: Optional[float], reasoning_effort: Optional[str] = None,
+        spec: Optional[dict[str, Any]] = None,
     ) -> tuple[Optional[str], dict[str, Any]]:
         """Trust gate (task first, then overrides), then — for a structured ``spec`` —
         build messages/response_format (input-shape errors surface only after trust
         passes). Returns the effective agent id and the call kwargs, in the documented
         order: messages, provider_override, model_override, profile_override,
-        temperature, max_tokens, timeout, extra_body, task."""
+        temperature, max_tokens, timeout, extra_body, task, reasoning_config."""
+        reasoning_config = _check_reasoning_effort(reasoning_effort)
         policy = self._policy_loader(self._plugin_id)
         eff_task = _check_task(policy, plugin_id=self._plugin_id, requested_task=task)
         eff_provider, eff_model, eff_agent, eff_profile = _check_overrides(
@@ -556,7 +583,8 @@ class PluginLlm:
             extra_body = _json_response_format(json_mode=spec["json_mode"], json_schema=spec["json_schema"])
         return eff_agent, dict(messages=messages, provider_override=eff_provider, model_override=eff_model,
                                profile_override=eff_profile, temperature=temperature, max_tokens=max_tokens,
-                               timeout=timeout, extra_body=extra_body, task=eff_task)
+                               timeout=timeout, extra_body=extra_body, task=eff_task,
+                               reasoning_config=reasoning_config)
 
     def _finish(
         self, name: str, agent_id: Optional[str], kw: dict[str, Any], invoked: tuple[str, str, Any],
@@ -594,7 +622,8 @@ class PluginLlm:
         route_info: Optional[dict[str, str]] = {} if kw["task"] else None
         return dict(task=kw["task"], provider=kw["provider_override"], model=kw["model_override"],
                     messages=kw["messages"], temperature=kw["temperature"], max_tokens=kw["max_tokens"],
-                    timeout=kw["timeout"], extra_body=merged_extra or None, route_info=route_info), route_info
+                    timeout=kw["timeout"], extra_body=merged_extra or None,
+                    reasoning_config=kw["reasoning_config"], route_info=route_info), route_info
 
     @staticmethod
     def _attributed(kw: dict[str, Any], response: Any, route_info: Optional[dict[str, str]]) -> tuple[str, str, Any]:

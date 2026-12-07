@@ -603,3 +603,96 @@ class TestHookMode:
                    for m in llm_call["messages"] if isinstance(m, dict))
         hook_record = captured[1]
         assert hook_record["hook_returned"] == "rewrote it"
+
+# ---------------------------------------------------------------------------
+# Per-call reasoning effort (#158448)
+# ---------------------------------------------------------------------------
+
+class TestReasoningEffort:
+    """``reasoning_effort=`` is a request-shaping argument: parsed with the same
+    rules as ``reasoning_effort`` in config.yaml, then sent as ``reasoning_config``."""
+
+    @staticmethod
+    def _llm(captured: list):
+        def fake_caller(**kwargs):
+            captured.append(kwargs)
+            return "openrouter", "openai/gpt-4o", _fake_response('{"ok": true}')
+
+        async def fake_async(**kwargs):
+            return fake_caller(**kwargs)
+
+        return make_plugin_llm_for_test(
+            plugin_id="my-plugin",
+            policy=_TrustPolicy(plugin_id="my-plugin"),
+            sync_caller=fake_caller,
+            async_caller=fake_async,
+        )
+
+    @pytest.mark.parametrize(
+        ("effort", "expected"),
+        [
+            ("high", {"enabled": True, "effort": "high"}),
+            (" Low ", {"enabled": True, "effort": "low"}),
+            ("minimal", {"enabled": True, "effort": "minimal"}),
+            ("none", {"enabled": False}),
+        ],
+    )
+    def test_complete_sends_the_parsed_reasoning_config(self, effort, expected):
+        captured: list = []
+        self._llm(captured).complete([{"role": "user", "content": "hi"}], reasoning_effort=effort)
+        assert captured[0]["reasoning_config"] == expected
+
+    def test_omitting_it_keeps_the_route_default(self):
+        captured: list = []
+        self._llm(captured).complete([{"role": "user", "content": "hi"}])
+        assert captured[0]["reasoning_config"] is None
+
+    @pytest.mark.parametrize("effort", ["hgih", "", "  ", True, 3, {"effort": "high"}])
+    def test_an_unknown_value_is_rejected_before_any_request(self, effort):
+        captured: list = []
+        with pytest.raises(ValueError, match="reasoning_effort"):
+            self._llm(captured).complete([{"role": "user", "content": "hi"}], reasoning_effort=effort)
+        assert captured == []
+
+    def test_every_method_passes_it_through(self):
+        captured: list = []
+        llm = self._llm(captured)
+        msgs = [{"role": "user", "content": "hi"}]
+        structured = dict(instructions="x", input=[PluginLlmTextInput(text="y")], json_mode=True)
+        llm.complete(msgs, reasoning_effort="low")
+        llm.complete_structured(**structured, reasoning_effort="medium")
+        asyncio.run(llm.acomplete(msgs, reasoning_effort="high"))
+        asyncio.run(llm.acomplete_structured(**structured, reasoning_effort="none"))
+        assert [c["reasoning_config"] for c in captured] == [
+            {"enabled": True, "effort": "low"},
+            {"enabled": True, "effort": "medium"},
+            {"enabled": True, "effort": "high"},
+            {"enabled": False},
+        ]
+
+    def test_it_reaches_call_llm_and_async_call_llm(self, monkeypatch):
+        import agent.auxiliary_client as ac
+
+        seen: list = []
+
+        def fake_call_llm(**kwargs):
+            seen.append(kwargs)
+            return _fake_response("ok")
+
+        async def fake_async_call_llm(**kwargs):
+            return fake_call_llm(**kwargs)
+
+        monkeypatch.setattr(ac, "call_llm", fake_call_llm)
+        monkeypatch.setattr(ac, "async_call_llm", fake_async_call_llm)
+        monkeypatch.setattr(ac, "_read_main_provider", lambda: "openrouter")
+        monkeypatch.setattr(ac, "_read_main_model", lambda: "openai/gpt-4o")
+        llm = make_plugin_llm_for_test(plugin_id="my-plugin", policy=_TrustPolicy(plugin_id="my-plugin"))
+        msgs = [{"role": "user", "content": "hi"}]
+        llm.complete(msgs, reasoning_effort="xhigh")
+        llm.complete(msgs)
+        asyncio.run(llm.acomplete(msgs, reasoning_effort="none"))
+        assert [k["reasoning_config"] for k in seen] == [
+            {"enabled": True, "effort": "xhigh"},
+            None,
+            {"enabled": False},
+        ]
